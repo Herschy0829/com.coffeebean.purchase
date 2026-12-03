@@ -17,10 +17,14 @@ namespace CoffeeBean
         private readonly Dictionary<string, string> _byGoogle = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _byApple = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>IapConfig 在 Resources 下的默认路径（与 Editor 生成器保持一致）。</summary>
+        private const string DefaultConfigResourcePath = "CoffeeBean/IapConfig";
+
         private IapConfig _config;
         private IPurchaseVerifier _verifier;
         private bool _initializing;
         private bool _initialized;
+        private bool _fetchingProducts;
         private string _purchasingInternalId;
 
         /// <summary>
@@ -100,7 +104,7 @@ namespace CoffeeBean
         {
             if (_initialized || _initializing) return;
 
-            _config = config ?? Resources.Load<IapConfig>("CoffeeBean/IapConfig");
+            _config = config ?? Resources.Load<IapConfig>(DefaultConfigResourcePath);
             if (_config == null)
             {
                 OnInitFailed?.Invoke("IapConfig not found. Generate it via Window > CoffeeBean > Purchase Config.");
@@ -108,15 +112,118 @@ namespace CoffeeBean
             }
             _verifier = verifier;
             _initializing = true;
+            _fetchingProducts = false;
 
-            _adapter.SetProcessPendingOrdersOnFetch(true); // 补发：拉取历史购买时自动处理待处理订单
-            _adapter.Connect();
+            try
+            {
+                _adapter.SetProcessPendingOrdersOnFetch(true); // 补发：拉取历史购买时自动处理待处理订单
+                _adapter.Connect();
+            }
+            catch (Exception e)
+            {
+                // 连接直接抛异常时也必须复位，否则 _initializing 永久为 true → 以后每次 Initialize 都被挡掉
+                _initializing = false;
+                OnInitFailed?.Invoke("Store connect failed: " + e.Message);
+                return;
+            }
 
             if (_adapter is DisabledStoreAdapter)
             {
                 _initializing = false;
                 OnInitFailed?.Invoke("Unity IAP store is not available (store factory missing).");
             }
+        }
+
+        // ========== 失败恢复 / 商品刷新 ==========
+
+        /// <summary>
+        /// **重新初始化**（启动失败或断线后的重试入口，幂等）。
+        ///
+        /// 何时需要：启动时商店连接失败、或运行中 <see cref="OnInitFailed"/> 报出
+        /// "Store disconnected: …" 之后。模块**不会**自己轮询重连 —— 重试节奏交给业务
+        /// （例如切前台、打开商城、或按 3s/10s/30s 退避自己调本方法），避免模块内藏定时器。
+        /// </summary>
+        public void RetryInitialize()
+        {
+            if (_initialized)
+            {
+                IapLog.Log("RetryInitialize: already initialized, skipped.");
+                return;
+            }
+            if (_initializing || _fetchingProducts)
+            {
+                IapLog.Log("RetryInitialize: another attempt is already in progress, skipped.");
+                return;
+            }
+
+            if (_config == null)
+            {
+                _config = Resources.Load<IapConfig>(DefaultConfigResourcePath);
+                if (_config == null)
+                {
+                    OnInitFailed?.Invoke("IapConfig not found. Generate it via Window > CoffeeBean > Purchase Config.");
+                    return;
+                }
+            }
+
+            IapLog.Log("RetryInitialize: reconnecting to store...");
+            _initializing = false;
+            Initialize(_config, _verifier);
+        }
+
+        /// <summary>
+        /// **刷新商品缓存**（价格 / 可售状态）。
+        ///
+        /// 用途：长会话里商店改价、补上架、下架 —— Google 明确不建议长期缓存商品详情
+        /// （stale 的 ProductDetails 会让拉起收银台直接失败）。
+        /// 前提：商店已连接；未连接请先 <see cref="RetryInitialize"/>。
+        /// 幂等：已有拉取在途时直接忽略，避免撞上 Unity IAP 的
+        /// "FetchProducts cannot be invoked if a fetch is already in progress"。
+        /// </summary>
+        public void RefreshProducts()
+        {
+            if (_config == null)
+            {
+                IapLog.Warn("RefreshProducts: config not loaded, skipped.");
+                return;
+            }
+            if (_initializing)
+            {
+                IapLog.Log("RefreshProducts: store is still connecting, skipped.");
+                return;
+            }
+            if (_fetchingProducts)
+            {
+                IapLog.Log("RefreshProducts: a fetch is already in progress, skipped.");
+                return;
+            }
+
+            _fetchingProducts = true;
+            IapLog.Log("Refreshing products...");
+            try
+            {
+                _adapter.FetchProducts(_config.products);
+            }
+            catch (Exception e)
+            {
+                _fetchingProducts = false;
+                IapLog.Warn("RefreshProducts failed: " + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// 自定义商品拉取的重试策略（仅 <see cref="UnityIapStoreAdapter"/> 生效）。
+        /// 默认：最多 3 次、1s/2s 退避；传 <paramref name="maxAttempts"/> = 1 等价于"不重试"。
+        /// </summary>
+        public void SetProductFetchRetryPolicy(int maxAttempts, int baseDelayMs = 1000, int maxDelayMs = 8000, float factor = 2f)
+        {
+            if (_adapter is UnityIapStoreAdapter unityAdapter)
+            {
+                unityAdapter.ProductFetchRetryPolicy = new StoreRetryPolicy(maxAttempts, baseDelayMs, maxDelayMs, factor);
+                return;
+            }
+
+            IapLog.Warn("SetProductFetchRetryPolicy: current adapter does not support it.");
         }
 
         // ========== 商品查询 ==========
@@ -207,9 +314,11 @@ namespace CoffeeBean
         private void WireAdapterEvents()
         {
             _adapter.OnStoreConnected += OnStoreConnectedHandler;
+            _adapter.OnStoreDisconnected += OnStoreDisconnectedHandler;
             _adapter.OnProductsFetched += OnProductsFetched;
             _adapter.OnProductsFetchFailed += reason =>
             {
+                _fetchingProducts = false;
                 _initializing = false;
                 OnInitFailed?.Invoke("Fetch products failed: " + reason);
             };
@@ -241,13 +350,43 @@ namespace CoffeeBean
         private void OnStoreConnectedHandler()
         {
             if (_config == null) return;
+            _initializing = false; // 连接已成功，进入"拉取商品"阶段
+            _fetchingProducts = true;
             IapLog.Log("Store connected, fetching products and purchases...");
-            _adapter.FetchProducts(_config.products);
+            try
+            {
+                _adapter.FetchProducts(_config.products);
+            }
+            catch (Exception e)
+            {
+                _fetchingProducts = false;
+                OnInitFailed?.Invoke("Fetch products failed: " + e.Message);
+                return;
+            }
             _adapter.FetchPurchases(); // 拉取历史购买（补发）
+        }
+
+        /// <summary>
+        /// 商店连接断开（含首次连接失败、运行中掉线）。
+        ///
+        /// 语义：**本次会话的商店能力失效** —— 已下发的商品缓存不再可信（价格/可售状态可能过期），
+        /// 因此置 <see cref="IsInitialized"/> = false，并通过 <see cref="OnInitFailed"/> 报给业务；
+        /// 业务按自己的节奏调 <see cref="RetryInitialize"/> 重连（重连成功后会重新拉商品）。
+        /// </summary>
+        private void OnStoreDisconnectedHandler(string reason)
+        {
+            _initializing = false;
+            _fetchingProducts = false;
+            _initialized = false;
+            // 掉线时"购买中"必然不会有结果回调了，必须释放，否则恢复后第一笔会被当成重入拒绝
+            _purchasingInternalId = null;
+            IapLog.Warn("Store disconnected: " + reason);
+            OnInitFailed?.Invoke("Store disconnected: " + reason);
         }
 
         private void OnProductsFetched(IReadOnlyList<IapProduct> products)
         {
+            _fetchingProducts = false;
             foreach (IapProduct p in products)
             {
                 _byInternal[p.InternalId] = p;

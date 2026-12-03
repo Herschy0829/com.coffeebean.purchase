@@ -30,7 +30,15 @@ namespace CoffeeBean
                 IapLog.Log("Store connected.");
                 OnStoreConnected?.Invoke();
             };
-            _controller.OnStoreDisconnected += _ => IapLog.Warn("Store disconnected.");
+            _controller.OnStoreDisconnected += failure =>
+            {
+                // ⚠️ 必须转发给业务层：此前这里只打日志，掉线/连接失败对 IapService 完全不可见，
+                //    结果是 _initializing 永久卡 true、失败没有任何回调（真机表现=永远"商店未就绪"）。
+                IsReady = false;
+                string message = failure != null ? failure.Message : "Store disconnected";
+                IapLog.Warn("Store disconnected: " + message);
+                OnStoreDisconnected?.Invoke(message);
+            };
             _controller.OnProductsFetched += HandleProductsFetched;
             _controller.OnProductsFetchFailed += f => OnProductsFetchFailed?.Invoke(f.FailureReason);
             _controller.OnPurchaseConfirmed += HandlePurchaseConfirmed;
@@ -42,6 +50,13 @@ namespace CoffeeBean
         }
 
         public bool IsReady { get; private set; }
+
+        /// <summary>
+        /// 商品拉取重试策略。默认 <see cref="StoreRetryPolicy"/>（最多 3 次、1s/2s 退避）。
+        /// 需要"永不放弃"时传 Unity 的 <c>ExponentialBackOffRetryPolicy</c>；
+        /// 需要"完全不重试"时传 <c>NoRetriesPolicy</c>。
+        /// </summary>
+        public IRetryPolicy ProductFetchRetryPolicy { get; set; } = new StoreRetryPolicy();
 
         public event Action OnStoreConnected;
         public event Action<string> OnStoreDisconnected;
@@ -60,6 +75,7 @@ namespace CoffeeBean
             {
                 if (t.IsFaulted)
                 {
+                    IsReady = false;
                     IapLog.Error("Store Connect failed: " + t.Exception);
                     OnStoreDisconnected?.Invoke(t.Exception?.Message ?? "Connect failed");
                 }
@@ -76,7 +92,8 @@ namespace CoffeeBean
                 _defsById[d.internalId] = d;
                 list.Add(new ProductDefinition(d.internalId, IapPlatform.ResolveStoreId(d), ToProductType(d.consumeType), true));
             }
-            _controller.FetchProducts(list, new NoRetriesPolicy());
+            // 默认走有界退避重试；用 NoRetriesPolicy 时"启动没拉到就永不重试"
+            _controller.FetchProducts(list, ProductFetchRetryPolicy ?? new NoRetriesPolicy());
         }
 
         public void Purchase(string internalId)

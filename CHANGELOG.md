@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.1] - 2026-12-03
+
+### Added
+- **`IapService.RetryInitialize()`** — 初始化失败 / 掉线后的重试入口（幂等）。模块不再"一次失败、整局不可用"。
+- **`IapService.RefreshProducts()`** — 重新拉取商品与价格（长会话改价 / 补上架 / 下架）。已有拉取在途时自动忽略，
+  不会撞上 Unity IAP 的 "FetchProducts cannot be invoked if a fetch is already in progress"。
+- **`IapService.SetProductFetchRetryPolicy(...)`** 与 **`StoreRetryPolicy`** — 有界指数退避（默认 3 次、1s/2s），
+  让"最终失败"可见并交给业务按自己的节奏重试；传 1 次等价于不重试。
+
+### Fixed
+- **`OnStoreDisconnected` 不再被吞掉**：适配层把控制器的断线事件转发给 `IapService`，后者置 `IsInitialized=false`
+  并触发 `OnInitFailed("Store disconnected: …")`。此前这里只打一行日志，连接失败时 `_initializing` 永久卡 `true`，
+  外部只能看到无穷无尽的"商店未就绪"。
+- **`Initialize()` 连接抛异常时复位 `_initializing`**，避免之后 `Initialize` / `RetryInitialize` 全被守卫挡掉。
+- **商品拉取不再固定 `NoRetriesPolicy`**：`UnityIapStoreAdapter.FetchProducts` 改用可配置的
+  `ProductFetchRetryPolicy`（默认 `StoreRetryPolicy`）。对商店标记为**可重试**的失败
+  （如 Google Play 的 `SERVICE_DISCONNECTED` / `SERVICE_UNAVAILABLE`）最多尝试 3 次、1s/2s 退避；
+  商品未上架等**不可重试**的失败立即回调（Unity IAP 只在失败描述 `IsRetryable=true` 时才走重试）。
+  修掉"启动时没拉到商品就再也不拉"的行为；iOS 侧商品拉取失败本身不可重试，由业务调 `RetryInitialize()` 恢复。
+
+### Tests
+- 新增三条：掉线 → `OnInitFailed` → `RetryInitialize` 恢复；拉取失败 → `OnInitFailed` → 重试恢复；
+  `RefreshProducts` 重新拉取。
+
 ## [0.4.0] - 2026-09-14
 
 ### Added

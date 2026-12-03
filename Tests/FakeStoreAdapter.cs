@@ -28,6 +28,12 @@ namespace CoffeeBean.Purchase.Tests
         /// <summary>记录被确认的待处理交易。</summary>
         public readonly List<string> ConfirmedTxnIds = new List<string>();
 
+        /// <summary>FetchProducts 被调用的次数（刷新/重试验证用）。</summary>
+        public int FetchProductsCount { get; private set; }
+
+        /// <summary>为 true 时，下一次 FetchProducts 模拟失败（随后自动复位）。</summary>
+        public bool FailNextFetch { get; set; }
+
         public void Connect()
         {
             IsReady = true;
@@ -36,6 +42,16 @@ namespace CoffeeBean.Purchase.Tests
 
         public void FetchProducts(IReadOnlyList<IapProductDefinition> definitions)
         {
+            FetchProductsCount++;
+
+            if (FailNextFetch)
+            {
+                FailNextFetch = false;
+                IsReady = false;
+                OnProductsFetchFailed?.Invoke("simulated fetch failure");
+                return;
+            }
+
             var list = new List<IapProduct>();
             foreach (IapProductDefinition d in definitions)
             {
@@ -94,5 +110,12 @@ namespace CoffeeBean.Purchase.Tests
 
         public void SimulateHistoricalOrders(params IapOrder[] orders)
             => OnPurchasesFetched?.Invoke(orders);
+
+        /// <summary>模拟商店掉线 / 连接失败。</summary>
+        public void SimulateDisconnected(string reason = "simulated disconnect")
+        {
+            IsReady = false;
+            OnStoreDisconnected?.Invoke(reason);
+        }
     }
 }

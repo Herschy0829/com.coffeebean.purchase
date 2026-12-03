@@ -12,7 +12,7 @@ CoffeeBean 支付模块：基于 Unity IAP 5.4 的内购统一封装。
 ```json
 {
   "dependencies": {
-    "com.coffeebean.purchase": "https://github.com/Herschy0829/com.coffeebean.purchase.git#v0.4.0"
+    "com.coffeebean.purchase": "https://github.com/Herschy0829/com.coffeebean.purchase.git#v0.4.1"
   }
 }
 ```
@@ -46,6 +46,29 @@ service.RestorePurchases();
 
 > 无服务器时 `serverVerifier` 传 null 且关闭 `IapConfig.serverVerifyEnabled`，购买直接完成。
 > 服务器核销开启时，未确认的购买保持 Pending，崩溃/断网后下次启动 `FetchPurchases` 自动补发。
+
+## 失败恢复与刷新（0.4.1+）
+
+```csharp
+// 商店连接失败 / 运行中掉线：OnInitFailed 会给出原因（"Store disconnected: …"）
+service.OnInitFailed += reason => Debug.LogWarning("商店不可用: " + reason);
+
+// 业务按自己的节奏重连（切前台、打开商城、或按 3s/10s/30s 退避）——模块内不藏定时器
+service.RetryInitialize();
+
+// 长会话里商店改价 / 补上架：重新拉一次商品（已有拉取在途时自动忽略）
+service.RefreshProducts();
+
+// 可选：自定义商品拉取的重试次数（默认 3 次、1s/2s 退避；传 1 = 不重试）
+service.SetProductFetchRetryPolicy(3);
+
+// 一次性接线：也可以只在启动失败时兜底
+// service.OnInitFailed += _ => service.RetryInitialize();
+```
+
+> 商品拉取默认对**可重试**的失败做有界退避（如 Google Play 的 `SERVICE_DISCONNECTED` / `SERVICE_UNAVAILABLE`）；
+> 商品未上架、ID 拼错这类**不可重试**失败会立即回调 `OnInitFailed`，不会空转重试。
+> iOS 侧商品拉取失败本身不可重试（Unity IAP 传 `isRetryable=false`），靠业务调 `RetryInitialize()` 恢复。
 
 ## Excel 列规范
 

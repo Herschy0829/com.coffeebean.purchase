@@ -192,6 +192,56 @@ namespace CoffeeBean.Purchase.Tests
             Assert.AreEqual(1, _succeeded.Count, "重复的历史购买应被去重");
         }
 
+        [Test]
+        public void Disconnect_MarksUninitialized_AndRetryInitializeRecovers()
+        {
+            Init();
+            Assert.IsTrue(_service.IsInitialized);
+
+            string reason = null;
+            _service.OnInitFailed += r => reason = r;
+            int fetchBefore = _adapter.FetchProductsCount;
+
+            _adapter.SimulateDisconnected("boom");
+
+            Assert.IsFalse(_service.IsInitialized, "掉线后应视为未就绪");
+            StringAssert.Contains("boom", reason, "掉线原因应经 OnInitFailed 报给业务");
+            Assert.AreEqual(fetchBefore, _adapter.FetchProductsCount, "掉线本身不应触发拉取");
+
+            _service.RetryInitialize();
+
+            Assert.IsTrue(_service.IsInitialized, "重试初始化后应恢复就绪");
+            Assert.AreEqual(fetchBefore + 1, _adapter.FetchProductsCount, "重连成功后应重新拉商品");
+        }
+
+        [Test]
+        public void FetchFailure_FiresOnInitFailed_AndRetryInitializeRecovers()
+        {
+            _adapter.FailNextFetch = true;
+            string reason = null;
+            _service.OnInitFailed += r => reason = r;
+
+            _service.Initialize(_config, null);
+
+            Assert.IsFalse(_service.IsInitialized, "拉取失败不应置为就绪");
+            StringAssert.Contains("simulated fetch failure", reason, "拉取失败原因应经 OnInitFailed 报出");
+
+            _service.RetryInitialize();
+
+            Assert.IsTrue(_service.IsInitialized, "失败后必须允许重新初始化（不能永久卡死）");
+        }
+
+        [Test]
+        public void RefreshProducts_ReFetches()
+        {
+            Init();
+            int before = _adapter.FetchProductsCount;
+
+            _service.RefreshProducts();
+
+            Assert.AreEqual(before + 1, _adapter.FetchProductsCount, "刷新应重新拉取商品");
+        }
+
         private static bool WaitFor(Func<bool> condition, int timeoutMs = 3000)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
