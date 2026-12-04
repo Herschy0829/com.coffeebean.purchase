@@ -32,6 +32,17 @@ namespace CoffeeBean
         /// <summary>收据（JSON）。</summary>
         public string Receipt;
 
+        /// <summary>
+        /// **StoreKit 2 单笔交易的 JWS**（`IOrderInfo.Apple.jwsRepresentation`）。
+        ///
+        /// 用途：服务端可直接用 App Store Server API 验签这一笔交易，不必从"整包 App Receipt"里筛；
+        /// 归因打点也用它当 purchaseToken（单笔凭据，比整包收据更合适）。
+        ///
+        /// 仅 iOS + StoreKit 2（iOS 15+）有值；Android、StoreKit 1 回退、以及从本地队列重放的历史单
+        /// 都可能为空 —— 调用方必须回落到 <see cref="Receipt"/> / <see cref="TransactionId"/>。
+        /// </summary>
+        public string Jws;
+
         /// <summary>商店名（如 GooglePlay / AppleAppStore）。</summary>
         public string StoreName;
 

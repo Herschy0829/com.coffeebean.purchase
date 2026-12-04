@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.2] - 2026-12-04
+
+### Added
+- **`IapOrder.Jws`** —— 透出 StoreKit 2 的单笔交易 JWS（`IOrderInfo.Apple.jwsRepresentation`）。
+  此前只透出"统一收据"里的整包 App Receipt（`Receipt.Payload`），服务端与归因打点都拿不到**单笔**凭据。
+
+  用途：
+  - 23002 核销可直接把 JWS 交给 App Store Server API 验签，不必从整包收据里筛交易；
+  - 归因打点（HWSDK/Adjust `PurchaseEvent`）的 purchaseToken 可改用它 —— 单笔凭据比整包收据更合适。
+
+  ⚠️ 仅 iOS + StoreKit 2（iOS 15+）有值；Android、StoreKit 1 回退、以及从本地队列重放的历史单可能为空，
+  调用方必须回落到 `Receipt` / `TransactionId`。
+
 ## [0.4.1] - 2026-12-03
 
 ### Added

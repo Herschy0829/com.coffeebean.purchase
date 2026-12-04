@@ -211,6 +211,8 @@ namespace CoffeeBean
                 InternalId = internalId,
                 TransactionId = order?.Info?.TransactionID ?? string.Empty,
                 Receipt = order?.Info?.Receipt ?? string.Empty,
+                // StoreKit 2 的单笔交易签名（整包 Receipt 里没有它，必须从 IAppleOrderInfo 单独取）
+                Jws = order?.Info?.Apple?.jwsRepresentation ?? string.Empty,
                 // IOrderInfo 不直接暴露 StoreName，服务器核销时按平台推断（见 IapService）
             };
 
